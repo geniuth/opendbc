@@ -78,7 +78,7 @@ BO_ 768 ACC_19: 48 XXX
  SG_ Zeitluecke_5 : 374|9@1+ (0.171,0) [0|100] "Unit_Meter" XXX
 
 VAL_ 768 ACC_Event_Wunschgeschw 1023 "None";
-VAL_ 768 ACC_Events 3 "Starting_Available" 0 "None" 5 "Speed_Limit_Detected" 9 "Crossing" 4 "Speed_Limit_Ahead" 10 "Roundabout" 6 "Curve";
+VAL_ 768 ACC_Events 0 "None" 3 "Starting_Available" 4 "Speed_Limit_Ahead" 5 "Speed_Limit_Detected" 6 "Curve" 7 "Curve_Right" 8 "Curve_Left" 9 "Crossing" 10 "Roundabout" 11 "Exit" 12 "Traffic_Jam" 13 "Bottleneck" 14 "Downhill" 15 "Uphill";
 
 BO_ 252 ESC_51: 64 XXX
  SG_ CHECKSUM : 0|8@1+ (1,0) [0|255] "" XXX

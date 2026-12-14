@@ -1,4 +1,6 @@
 from opendbc.car import structs
+from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.volkswagen.mebutils import map_speed_to_acc_tempolimit
 from opendbc.car.volkswagen.values import VolkswagenFlags
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
@@ -233,32 +235,48 @@ def create_acc_accel_control(packer, bus, CP, CCP, acc_type, acc_enabled, accel,
   return commands
 
 
-def create_acc_hud_control(packer, bus, acc_status, set_speed, lead_visible, distance_bars, show_distance_bars, distance, fcw_alert):
+def acc_hud_event(acc_hud_control, esp_hold):
+  """ACC_Events without navigation: 3 'ACC ready to start' when held at a standstill while active, else 0."""
+  return 3 if esp_hold and acc_hud_control == ACC_HUD_ACTIVE else 0
+
+
+def get_desired_gap(distance_bars, desired_gap, current_gap_signal):
+  return desired_gap if distance_bars == current_gap_signal else 0
+
+
+def create_acc_hud_control(packer, bus, acc_status, set_speed, lead_visible, distance_bars, show_distance_bars, distance, fcw_alert,
+                           desired_gap=0., acc_event=0, speed_limit=0., event_speed_kph=0, status_icon=0):
+  # carrot MEB cluster (ID.4 car scans): ACC_Events 3 ready to start / 4 sign "ahead" / 5 sign "detected" / 6-8 curve /
+  # 9 intersection / 10 roundabout / 11 exit / 12 traffic jam / 13 bottleneck / 14 downhill / 15 uphill.
+  # Lead_Brightness 3 lights the lead, 4-14 is the small status icon with the picture of event 5-15.
+  active = acc_status in (ACC_HUD_ACTIVE, ACC_HUD_OVERRIDE)
   values = {
     "ACC_Status_ACC":                acc_status,
-    "ACC_Tempolimit":                0,
+    "ACC_Tempolimit":                map_speed_to_acc_tempolimit(speed_limit) if active else 0,
     "ACC_Wunschgeschw_02":           set_speed if set_speed < 250 else 327.36,
     "ACC_Gesetzte_Zeitluecke":       distance_bars, # 5 distance bars available (3 are used by OP)
-    "ACC_Display_Prio":              0 if fcw_alert and acc_status in (ACC_HUD_ACTIVE, ACC_HUD_OVERRIDE) else 1, # probably keeping warning in front
-    "ACC_Optischer_Fahrerhinweis":   1 if fcw_alert and acc_status in (ACC_HUD_ACTIVE, ACC_HUD_OVERRIDE) else 0, # enables optical warning
-    "ACC_Akustischer_Fahrerhinweis": 3 if fcw_alert and acc_status in (ACC_HUD_ACTIVE, ACC_HUD_OVERRIDE) else 0, # enables sound warning
-    "ACC_Texte_Zusatzanz_02":        11 if fcw_alert and acc_status in (ACC_HUD_ACTIVE, ACC_HUD_OVERRIDE) else 0, # type of warning: Break!
+    "ACC_Display_Prio":              0 if fcw_alert and active else 1, # probably keeping warning in front
+    "ACC_Optischer_Fahrerhinweis":   1 if fcw_alert and active else 0, # enables optical warning
+    "ACC_Akustischer_Fahrerhinweis": 3 if fcw_alert and active else 0, # enables sound warning
+    "ACC_Texte_Zusatzanz_02":        11 if fcw_alert and active else 0, # type of warning: Break!
     "ACC_Abstandsindex_02":          569, # seems to be default for MEB but is not static in every case
-    "ACC_EGO_Fahrzeug":              2 if fcw_alert and acc_status in (ACC_HUD_ACTIVE, ACC_HUD_OVERRIDE) else
+    "ACC_EGO_Fahrzeug":              2 if fcw_alert and active else
                                      (1 if acc_status == ACC_HUD_ACTIVE else 0), # red car warn symbol for fcw
     "Lead_Type_Detected":            1 if lead_visible else 0, # object should be displayed
     "Lead_Type":                     3 if lead_visible else 0, # displaying a car
     "Lead_Distance":                 distance if lead_visible else 0, # hud distance of object
-    "ACC_Enabled":                   1 if acc_status in (ACC_HUD_ACTIVE, ACC_HUD_OVERRIDE) else 0,
+    "ACC_Enabled":                   1 if active else 0,
     "ACC_Standby_Override":          1 if acc_status != ACC_HUD_ACTIVE else 0,
-    "Street_Color":                  1 if acc_status in (ACC_HUD_ACTIVE, ACC_HUD_OVERRIDE) else 0, # light grey (1) or dark (0) street
-    "Lead_Brightness":               3 if acc_status == ACC_HUD_ACTIVE else 0, # object shows in color
-    # TODO: a nice speed dependent bar distance
-    "Zeitluecke_1":                  0, # desired distance to lead object for distance bar 1
-    "Zeitluecke_2":                  0, # desired distance to lead object for distance bar 2
-    "Zeitluecke_3":                  0, # desired distance to lead object for distance bar 3
-    "Zeitluecke_4":                  0, # desired distance to lead object for distance bar 4
-    "Zeitluecke_5":                  0, # desired distance to lead object for distance bar 5
+    "Street_Color":                  1 if active else 0, # light grey (1) or dark (0) street
+    "Lead_Brightness":               status_icon if status_icon > 0 else (3 if acc_status == ACC_HUD_ACTIVE else 0),
+    "ACC_Events":                    acc_event,
+    # the target speed of a curve / intersection / exit event, the sign speed otherwise (0 none)
+    "ACC_Event_Wunschgeschw":        event_speed_kph if event_speed_kph > 0 else speed_limit * CV.MS_TO_KPH,
+    "Zeitluecke_1":                  get_desired_gap(distance_bars, desired_gap, 1), # desired distance to lead, bar 1
+    "Zeitluecke_2":                  get_desired_gap(distance_bars, desired_gap, 2),
+    "Zeitluecke_3":                  get_desired_gap(distance_bars, desired_gap, 3),
+    "Zeitluecke_4":                  get_desired_gap(distance_bars, desired_gap, 4),
+    "Zeitluecke_5":                  get_desired_gap(distance_bars, desired_gap, 5),
     "Zeitluecke_Farbe":              1 if acc_status in (ACC_HUD_ENABLED, ACC_HUD_ACTIVE, ACC_HUD_OVERRIDE) else 0, # yellow (1) or white (0) time gap
     "ACC_Anzeige_Zeitluecke":        show_distance_bars if acc_status != ACC_HUD_DISABLED else 0, # show distance bar selection
     "SET_ME_0X1":                    0x1,    # unknown

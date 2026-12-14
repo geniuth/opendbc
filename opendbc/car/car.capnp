@@ -537,6 +537,13 @@ struct CarControl {
     rightLaneChangeArrow @19: Bool;
     leftLaneChangeTarget @20: Bool;
     rightLaneChangeTarget @21: Bool;
+    # KOVA VW MEB cluster (carrotpilot port, ACC_19): filled by controlsd only on VW MEB (kovapilot/hud/vw_meb_cluster.py)
+    leadDistance @22: Float32;  # m, radarState leadOne.dRel while it has a lead, else 0 -> ACC_19 Lead_Distance
+    naviSpeedLimit @23: Int16;  # kph, speed camera / section limit openpilot slows for (0 none) -> ACC_Tempolimit + event 4
+    # 0 none, 1 curve, 2 intersection turn, 3 fork / exit, 4 roundabout, 5 bottleneck, 8 following the road speed limit
+    naviEventType @24: Int16;
+    naviEventSpeed @25: Int16;  # kph target of the event (curve: sign is the direction, + right, - left) -> ACC_Event_Wunschgeschw
+    leadLimiting @26: Bool;     # the lead sets the speed (plan source is a lead): the lead highlight goes before the km/h icon
 
     # not used with the dash, TODO: separate structs for dash UI and device UI
     audibleAlert @5: AudibleAlert;
