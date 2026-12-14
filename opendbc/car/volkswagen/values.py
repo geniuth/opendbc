@@ -230,6 +230,7 @@ class VolkswagenFlags(IntFlag):
   ALT_GEAR = 32
   STOCK_KLR_PRESENT = 64
   HAS_BSM = 256  # blind spot monitoring
+  STOCK_EA_PRESENT = 512  # Emergency Assist HUD EA_01/EA_02 from the camera side, relayed (carrot MEB)
 
   # Static flags
   PQ = 2

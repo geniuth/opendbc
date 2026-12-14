@@ -75,6 +75,8 @@ class CarInterface(CarInterfaceBase):
         ret.flags |= VolkswagenFlags.STOCK_KLR_PRESENT.value
       if 0x3DC in fingerprint[0]:  # Gateway_73
         ret.flags |= VolkswagenFlags.ALT_GEAR.value
+      if all(msg in fingerprint[2] for msg in (0x1A4, 0x1F0)):  # EA_01, EA_02
+        ret.flags |= VolkswagenFlags.STOCK_EA_PRESENT.value
 
       # only allow gateway harness to escalate Emergency Assist
       ret.dashcamOnly = ret.networkLocation == NetworkLocation.fwdCamera and not docs

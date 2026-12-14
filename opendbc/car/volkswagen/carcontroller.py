@@ -60,6 +60,7 @@ class CarController(CarControllerBase):
     self.lead_distance_bars_last = None
     self.distance_bar_frame = 0
     self.gra_acc_counter_last = None
+    self.ea_counter_last = None
     self.hca_mitigation = HCAMitigation(self.CCP)
 
   def update(self, CC, CS, now_nanos):
@@ -133,6 +134,16 @@ class CarController(CarControllerBase):
         lat_active = CC.latActive and not CC.driverMonitoringEscalation
         can_sends.append(mebcan.create_capacitive_wheel_touch(self.packer_pt, self.CAN.cam, lat_active, CS.klr_stock_values))
         can_sends.append(mebcan.create_capacitive_wheel_touch(self.packer_pt, self.CAN.pt, lat_active, CS.klr_stock_values))
+
+    # Emergency Assist HUD relay (carrot MEB): every stock EA_02, with the same counter
+    if self.CP.flags & VolkswagenFlags.MEB and self.CP.flags & VolkswagenFlags.STOCK_EA_PRESENT and len(CS.ea_hud_stock_values):
+      if CS.ea_hud_stock_values["COUNTER"] != self.ea_counter_last:
+        # the stock turn signal already flashing: no openpilot turn signal on top
+        stock_blinking = CS.left_blinker_active or CS.right_blinker_active
+        can_sends.append(mebcan.create_blinker_control(self.packer_pt, self.CAN.pt, CS.ea_hud_stock_values, CS.ea_control_stock_values,
+                                                       CC.leftBlinker and not stock_blinking, CC.rightBlinker and not stock_blinking,
+                                                       CC.latActive))
+      self.ea_counter_last = CS.ea_hud_stock_values["COUNTER"]
 
     # **** Acceleration Controls ******************************************** #
 

@@ -26,6 +26,10 @@ class CarState(CarStateBase):
     self.travel_assist_available = False
     self.curvature_meas = 0.
     self.long_control_inhibit = False
+    self.left_blinker_active = False
+    self.right_blinker_active = False
+    self.ea_hud_stock_values = {}
+    self.ea_control_stock_values = {}
 
   def update_button_enable(self, buttonEvents: list[structs.CarState.ButtonEvent]):
     if not self.CP.pcmCruise:
@@ -329,6 +333,12 @@ class CarState(CarStateBase):
     self.ldw_stock_values = cam_cp.vl["LDW_02"] if self.CP.networkLocation == NetworkLocation.fwdCamera else {}
     self.gra_stock_values = pt_cp.vl["GRA_ACC_01"]
     self.klr_stock_values = pt_cp.vl["KLR_01"] if self.CP.flags & VolkswagenFlags.STOCK_KLR_PRESENT else {}
+    if self.CP.flags & VolkswagenFlags.STOCK_EA_PRESENT:
+      # Emergency Assist HUD relay (carrot MEB): the lamps actually flashing, and the stock EA_02 / EA_01
+      self.left_blinker_active = bool(pt_cp.vl["Blinkmodi_02"]["BM_links"])
+      self.right_blinker_active = bool(pt_cp.vl["Blinkmodi_02"]["BM_rechts"])
+      self.ea_hud_stock_values = cam_cp.vl["EA_02"]
+      self.ea_control_stock_values = cam_cp.vl["EA_01"]
 
     ret.buttonEvents = self.create_button_events(pt_cp, self.CCP.BUTTONS)
     ret.lowSpeedAlert = self.update_low_speed_alert(ret.vEgo)
@@ -468,6 +478,8 @@ class CarState(CarStateBase):
     cam_messages = []
     if CP.networkLocation == NetworkLocation.gateway:
       cam_messages.append(("AWV_03", 1)) # Front Collision Detection (1 Hz when inactive, 50 Hz when active)
+    if CP.flags & VolkswagenFlags.STOCK_EA_PRESENT:
+      cam_messages.append(("EA_02", 2 if CP.flags & VolkswagenFlags.MEB_GEN2 else 10))  # Emergency Assist HUD (carrot drive logs)
 
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, CanBus(CP).pt),
