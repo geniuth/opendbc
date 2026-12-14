@@ -115,7 +115,13 @@ class CarControllerParams:
 
       # Longitudinal constants
       self.ACCEL_INACTIVE = 3.01  # m/s^2
+      self.ACCEL_OVERRIDE = 0.0   # m/s^2, the car expects a neutral (not inactive) accel while the driver overrides
       self.JERK_LIMIT = 4.0  # m/s^3
+
+      # carrot MEB (infiniteCable2) hold release, see mebcan.MebLongStateMachine
+      self.HOLD_RELEASE_MAX_STEPS = 100           # sustain ACC_Anfahren up to ~2 s (ACC_CONTROL_STEP frames)
+      self.HOLD_RELEASE_DONE_SPEED = 0.3          # m/s, above this the car has actually launched
+      self.HOLD_RELEASE_SPEED = 5 * CV.KPH_TO_MS  # m/s, leave a hold through LOESEN_UEBER_RAMPE below this speed
 
       self.shifter_values = can_define.dv["Getriebe_11"]["GE_Fahrstufe"]
       self.hca_status_values = can_define.dv["QFK_01"]["LatCon_HCA_Status"]

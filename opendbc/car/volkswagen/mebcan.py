@@ -1,7 +1,5 @@
-from opendbc.car import Bus, structs
-from opendbc.can import CANDefine
-from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.volkswagen.values import DBC
+from opendbc.car import structs
+from opendbc.car.volkswagen.values import VolkswagenFlags
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 
@@ -66,111 +64,136 @@ ACC_HUD_ENABLED  = 2
 ACC_HUD_DISABLED = 0
 
 
+ACC_CTRL_ERROR    = 6
+ACC_CTRL_OVERRIDE = 4
+ACC_CTRL_ACTIVE   = 3
+ACC_CTRL_ENABLED  = 2
+ACC_CTRL_DISABLED = 0
+
+ACC_HMS_RAMP_RELEASE = 5  # LOESEN_UEBER_RAMPE
+ACC_HMS_RELEASE      = 4  # ANFAHREN
+ACC_HMS_HOLD         = 1  # HALTEN
+ACC_HMS_NO_REQUEST   = 0  # KEINE_ANFORDERUNG
+
+
 class MebLongStateMachine:
-  HOLD_RELEASE_SPEED = 5 * CV.KPH_TO_MS
+  """MEB longitudinal hold/release handling as carrotpilot runs it on the ID.4 (ported from infiniteCable2/opendbc).
+
+  Differences to the comma state machine it replaces:
+  * hold confirmation is ESC_50.Motion_State == 3 on MK1 (carstate), so the release starts when the car really stopped
+  * a release from a hold is requested (ACC_Anfahren + ANFAHREN) as soon as the planner wants >= 0.2 m/s^2 in pid, and the
+    request is sustained up to HOLD_RELEASE_MAX_STEPS until the car moves, so a creep stop behind a lead never gets stuck
+  * never a drive-off while VMM_02.Long_Control_Inhibit (after a hard driver brake at low speed), it faults TSK
+  * LOESEN_UEBER_RAMPE for 100 ms at the start of a driver override and after disengaging or faulting, and from a hold up to
+    HOLD_RELEASE_SPEED, as HALTEN/ANFAHREN -> KEINE_ANFORDERUNG faults the car into park
+  """
+  RAMP_FRAMES = 5  # 5 x ACC_CONTROL_STEP (2) = 100 ms
 
   def __init__(self, CP, CCP):
+    self.CP = CP
     self.CCP = CCP
-    self.RAMP_FRAMES = 10 // CCP.ACC_CONTROL_STEP  # 100 ms
 
-    self.disengage_ramp_counter = 0  # always ramp when disengaging
+    self.hold_release_frames = 0
+    self.long_override_counter = 0
+    self.long_disabled_counter = 0
 
-    can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
-    self.acc_status_vals = {v: k for k, v in can_define.dv['ACC_18']['ACC_Status_ACC'].items()}
-    self.acc_hold_type_vals = {v: k for k, v in can_define.dv['ACC_18']['ACC_Anforderung_HMS'].items()}
-
-    self.prev_acc_hold_type = self.acc_hold_type_vals['KEINE_ANFORDERUNG']  # no request
-    self.acc_status = self.acc_status_vals['ACC_OFF_HAUPTSCHALTER_AUS']  # last acc status, read by HUD msg
-
-  def _get_acc_status(self, CS, CC) -> int:
-    # stateless
-    # NOTE: stock TSK and camera goes to 5 on disengage independently which we don't model, but hasn't been shown to fault without it
-    if CS.out.accFaulted:
-      return self.acc_status_vals['REVERSIBLER_FEHLER_IM_ACC_SYSTEM']
-    elif CC.enabled:
-      return self.acc_status_vals['ACC_OVERRIDE' if CC.cruiseControl.override else 'ACC_AKTIV_REGELT']
-    elif CS.out.cruiseState.available:
-      return self.acc_status_vals['ACC_STANDBY']
-    else:
-      return self.acc_status_vals['ACC_OFF_HAUPTSCHALTER_AUS']  # disabled
-
-  def _get_hold_type(self, CS, CC) -> int:
-    # warning: car is reacting to hold mechanic even with long control off
-    # HALTEN -> KEINE_ANFORDERUNG causes the car to fault into park, so both branches below put a ramp in
-    # between: disengaging always ramps, and while engaged a release ramps until 5 kph
-    # NOTE: ANFAHREN faults TSK if the hold manager isn't holding
-    # TODO: camera can send 7 on disengage at a stop which we don't fully understand yet
-    stopping = CC.actuators.longControlState == LongCtrlState.stopping
-    # HMS_Status leaves holding as soon as we send anfahren, so keep driving off until we leave standstill
-    driving_off = self.prev_acc_hold_type == self.acc_hold_type_vals['ANFAHREN'] and CS.esp_standstill
-    starting = CC.actuators.longControlState == LongCtrlState.pid and (CS.esp_hold_confirmation or driving_off)
-    long_active = CC.longActive and not CS.out.accFaulted  # catches it one frame earlier, not sure if needed
-
-    if not long_active:
-      # Stock goes to RAMP for as long as TSK_Status is 5 usually, 100ms seems fine to mimic that behavior.
-      # Stock stays active for gas press, but we go inactive
-      if self.disengage_ramp_counter > 0:
-        acc_hold_type = self.acc_hold_type_vals['LOESEN_UEBER_RAMPE']  # ramp
-        self.disengage_ramp_counter -= 1
-      else:
-        acc_hold_type = self.acc_hold_type_vals['KEINE_ANFORDERUNG']  # no request
-
-    else:
-      was_engaged = self.disengage_ramp_counter == self.RAMP_FRAMES
-      self.disengage_ramp_counter = self.RAMP_FRAMES  # prep ramp if we disengage
-
-      if stopping:
-        acc_hold_type = self.acc_hold_type_vals['HALTEN']  # stopping/stopped, allowed at any time
-      elif starting:
-        acc_hold_type = self.acc_hold_type_vals['ANFAHREN']  # resume after reaching full stop
-      else:
-        # After aborting a stop or finishing starting, we need to send RAMP until we hit 5 kph or go long inactive,
-        # only if we didn't just re-engage
-        releasing = was_engaged and self.prev_acc_hold_type in (self.acc_hold_type_vals['HALTEN'],
-                                                                self.acc_hold_type_vals['ANFAHREN'],
-                                                                self.acc_hold_type_vals['LOESEN_UEBER_RAMPE'])
-
-        if releasing and CS.out.vEgo < self.HOLD_RELEASE_SPEED:
-          acc_hold_type = self.acc_hold_type_vals['LOESEN_UEBER_RAMPE']  # ramp
-        else:
-          acc_hold_type = self.acc_hold_type_vals['KEINE_ANFORDERUNG']  # no request
-
-    return acc_hold_type
+    self.prev_acc_hold_type = ACC_HMS_NO_REQUEST
+    self.acc_status = ACC_CTRL_DISABLED  # last acc status, read by HUD msg
+    self.long_override = False  # last override state, read by HUD msg
 
   def update(self, CS, CC, accel) -> tuple[float, int, int, bool, bool]:
-    acc_status = self._get_acc_status(CS, CC)
-    acc_hold_type = self._get_hold_type(CS, CC)
+    """accel, ACC_Status_ACC, ACC_Anforderung_HMS, stopping, starting (ACC_Anfahren)"""
+    lcs = CC.actuators.longControlState
+    stopping = lcs == LongCtrlState.stopping
+    esp_hold = CS.esp_hold_confirmation
+    long_control_inhibit = CS.long_control_inhibit
+    accel = accel if CC.enabled else 0.
 
-    # transition to inactive accel and jerks as soon as we enter ESP standstill
-    requesting_hold = acc_hold_type == self.acc_hold_type_vals['HALTEN']
-    held = requesting_hold and CS.esp_hold_confirmation
-    if not CC.enabled or held:
+    # The car latches its own hold at a stop, also after creeping to a stop behind a lead in pid. Request the drive-off
+    # whenever openpilot wants to accelerate out of the hold; only above 0.2 m/s^2 so tiny accel values can't unlatch it
+    # and roll back on a hill.
+    begin_release = lcs == LongCtrlState.pid and esp_hold and accel >= 0.2 and not long_control_inhibit
+
+    # keep requesting the release until the car really moves; esp_hold drops as soon as the car acknowledges it
+    if begin_release:
+      self.hold_release_frames = self.CCP.HOLD_RELEASE_MAX_STEPS
+    elif self.hold_release_frames > 0:
+      self.hold_release_frames -= 1
+    if not CC.enabled or stopping or accel <= 0. or CS.out.vEgo > self.CCP.HOLD_RELEASE_DONE_SPEED:
+      self.hold_release_frames = 0
+    starting = self.hold_release_frames > 0 and not long_control_inhibit
+
+    # override / disable ramps against the EPB error at low speed
+    long_override = CC.cruiseControl.override or CS.out.gasPressed
+    self.long_override_counter = min(self.long_override_counter + 1, self.RAMP_FRAMES) if long_override else 0
+    long_override_begin = long_override and self.long_override_counter < self.RAMP_FRAMES
+    long_inactive = not CC.enabled or CS.out.accFaulted
+    self.long_disabled_counter = min(self.long_disabled_counter + 1, self.RAMP_FRAMES) if long_inactive else 0
+    long_disabling = long_inactive and self.long_disabled_counter < self.RAMP_FRAMES
+
+    acc_status = acc_control_value(CS.out.cruiseState.available, CS.out.accFaulted, CC.enabled, long_override)
+    releasing = (self.prev_acc_hold_type in (ACC_HMS_HOLD, ACC_HMS_RELEASE, ACC_HMS_RAMP_RELEASE) and
+                 CS.out.vEgo < self.CCP.HOLD_RELEASE_SPEED)
+    acc_hold_type = get_acc_hold_type(CS.out.accFaulted, CC.enabled, starting, stopping, esp_hold, long_override,
+                                      long_override_begin, long_disabling, releasing)
+
+    full_stop = stopping and esp_hold
+    if CC.enabled:
+      if long_override:
+        accel = self.CCP.ACCEL_OVERRIDE  # the car expects a non-inactive accel while overriding
+      elif full_stop:
+        accel = self.CCP.ACCEL_INACTIVE  # newer gen errors on a non-neutral value at full stop
+    else:
       accel = self.CCP.ACCEL_INACTIVE
-
-    # hold requested but the car hasn't reached standstill yet
-    braking_to_stop = requesting_hold and not CS.esp_hold_confirmation
-
-    # driving off from a hold
-    leaving_standstill = acc_hold_type == self.acc_hold_type_vals['ANFAHREN']
 
     self.prev_acc_hold_type = acc_hold_type
     self.acc_status = acc_status
-    return accel, acc_status, acc_hold_type, braking_to_stop, leaving_standstill
+    self.long_override = long_override
+    return accel, acc_status, acc_hold_type, stopping, starting
 
 
-def create_acc_accel_control(packer, bus, CCP, acc_type, acc_enabled, accel, acc_status, acc_hold_type,
-                             braking_to_stop, leaving_standstill, speed, travel_assist_available):
+def acc_control_value(main_switch_on, acc_faulted, long_active, override):
+  if acc_faulted:
+    return ACC_CTRL_ERROR
+  elif long_active:
+    return ACC_CTRL_OVERRIDE if override else ACC_CTRL_ACTIVE
+  elif main_switch_on:
+    return ACC_CTRL_ENABLED
+  return ACC_CTRL_DISABLED
+
+
+def get_acc_hold_type(acc_faulted, long_active, starting, stopping, esp_hold, override, override_begin, long_disabling,
+                      releasing):
+  # releasing: HALTEN/ANFAHREN/LOESEN_UEBER_RAMPE was sent last and the car is still slow; going straight to
+  # KEINE_ANFORDERUNG faults the car into park, so LOESEN_UEBER_RAMPE comes in between. A fault takes the disable ramp too.
+  if acc_faulted or not long_active:
+    return ACC_HMS_RAMP_RELEASE if long_disabling else ACC_HMS_NO_REQUEST
+  elif override:
+    return ACC_HMS_RAMP_RELEASE if override_begin else ACC_HMS_NO_REQUEST
+  elif starting:
+    return ACC_HMS_RELEASE
+  elif stopping or esp_hold:
+    return ACC_HMS_HOLD
+  elif releasing:
+    return ACC_HMS_RAMP_RELEASE
+  return ACC_HMS_NO_REQUEST
+
+
+def create_acc_accel_control(packer, bus, CP, CCP, acc_type, acc_enabled, accel, acc_status, acc_hold_type,
+                             stopping, starting, esp_hold, speed, travel_assist_available):
   # active longitudinal control disables one pedal driving (regen mode) while using overriding mechanism
-  # error mitigation when stopping or stopped: (newer gen cars can be very sensitive)
-  # - send 0 m stopping distance for cars in kind of parameterized stopping mode (stopping accel -0.2 seen for those cars)
-  # -> this mode is seen for different cars with same firmware radars so could be a coded operational mode
-  # - jerk and control limits values set inactive together when fully stopped
-  # - set accel to 0 / no stop accel for full stop (seems to be compatible with old (non 0 stop accel) and new gen, because HMS state holds the car anyways)
-  # - stopping command sent while requesting stop but ESP is not in standstill
+  # error mitigation when stopping or stopped (carrot / infiniteCable2, verified on the ID.4):
+  # - jerk and control limit values are inactive while held without a start request
+  # - inactive accel at a full stop (set in MebLongStateMachine), the hold manager holds the car
+  # - the stopping command only while stopping and the ESP is not in standstill yet
   commands = []
 
-  # ACC_Anhalteweg: when stopping: MEB: values <> 0 the car can execute a hard brake probably if target is too close, MQBEvo: value 0 results in hard brake
+  # ACC_Anhalteweg: when stopping: MEB: values <> 0 the car can execute a hard brake probably if target is too close
   terminal_rollout = 0
+
+  full_stop_no_start = esp_hold and not starting
+  actually_stopping = stopping and not esp_hold
+  regulating = acc_status in (ACC_CTRL_ACTIVE, ACC_CTRL_OVERRIDE) and not full_stop_no_start
 
   values = {
     "ACC_Typ":                    acc_type,
@@ -179,19 +202,21 @@ def create_acc_accel_control(packer, bus, CCP, acc_type, acc_enabled, accel, acc
     "ACC_Sollbeschleunigung_02":  accel,
     "ACC_zul_Regelabw_unten":     0,
     "ACC_zul_Regelabw_oben":      0,
-    "ACC_neg_Sollbeschl_Grad_02": CCP.JERK_LIMIT if accel != CCP.ACCEL_INACTIVE else 0,
-    "ACC_pos_Sollbeschl_Grad_02": CCP.JERK_LIMIT if accel != CCP.ACCEL_INACTIVE else 0,
-    # NOTE: gen1 stock sets this while launching, gen2 stock never does
-    "ACC_Anfahren":               1 if leaving_standstill else 0,
-    "ACC_Anhalten":               1 if braking_to_stop else 0,
-    "ACC_Anhalteweg":             terminal_rollout if braking_to_stop else 20.46,
+    "ACC_neg_Sollbeschl_Grad_02": CCP.JERK_LIMIT if regulating else 0,
+    "ACC_pos_Sollbeschl_Grad_02": CCP.JERK_LIMIT if regulating else 0,
+    "ACC_Anfahren":               1 if starting else 0,
+    "ACC_Anhalten":               1 if actually_stopping else 0,
+    "ACC_Anhalteweg":             terminal_rollout if actually_stopping else 20.46,
     "ACC_Anforderung_HMS":        acc_hold_type,
-    "ACC_AKTIV_regelt":           0,  # always zero, stock uses ACC_Status_ACC
+    "ACC_AKTIV_regelt":           1 if acc_status == ACC_CTRL_ACTIVE else 0,
     "Speed":                      speed,
     "SET_ME_0XFE":                0xFE,
     "SET_ME_0X1":                 0x1,
     "SET_ME_0X9":                 0x9,
   }
+
+  if CP.flags & VolkswagenFlags.MEB_GEN2:
+    values["SET_ME_0x2FE"] = 0x2FE
 
   commands.append(packer.make_can_msg("ACC_18", bus, values))
 

@@ -121,7 +121,6 @@ class CarInterface(CarInterfaceBase):
 
     if ret.flags & VolkswagenFlags.MEB:
       ret.openpilotLongitudinalControl = True
-      ret.longitudinalActuatorDelay = 0.3
     else:
       ret.alphaLongitudinalAvailable = ret.networkLocation == NetworkLocation.gateway or docs
       if alpha_long:
@@ -138,6 +137,12 @@ class CarInterface(CarInterfaceBase):
     ret.pcmCruise = not ret.openpilotLongitudinalControl
     ret.stopAccel = -0.55
     ret.autoResumeSng = ret.minEnableSpeed == -1
+
+    if ret.flags & VolkswagenFlags.MEB:
+      # carrot MEB longitudinal tuning (infiniteCable2, ID.4): actuator delay and the delay of the MEB_Distance_01 tracks,
+      # without it the radar lead position/speed lag and cause early braking and an unstable lead
+      ret.longitudinalActuatorDelay = 0.5
+      ret.radarDelay = 0.8
 
     CAN = CanBus(fingerprint=fingerprint)
     if CAN.pt >= 4:
